@@ -1347,6 +1347,7 @@ function paintFontOptions() {
     sel.appendChild(o);
   };
   add("system", t("fontSystem", "系统默认"), "", false);
+  for (const g of F.GENERIC || []) add(g, F.label(g, fontsInstalled, t), "", false);
   const ids = keptFontIds();
   // A font that cannot draw THIS line is not offered on this line — the
   // kept list serves both lines, and the Latin faces kept for English
@@ -1376,7 +1377,8 @@ function paintFontOptions() {
   } else {
     sel.removeAttribute("aria-description");
   }
-  if (cur !== "system" && !(F.isFont(cur) && ids.indexOf(F.idOf(cur)) >= 0)) {
+  if (cur !== "system" && (F.GENERIC || []).indexOf(cur) < 0 &&
+      !(F.isFont(cur) && ids.indexOf(F.idOf(cur)) >= 0)) {
     // The stored value is not on offer — one of the keys that shipped through
     // 3.6, or a font synced from a computer that has it. It stays selected
     // and labelled as itself, so the dropdown shows what is really in force.

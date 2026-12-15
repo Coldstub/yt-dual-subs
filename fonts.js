@@ -193,8 +193,18 @@
     trebuchet: { stack: '"Trebuchet MS", Tahoma, sans-serif', label: "Trebuchet MS" },
     garamond: { stack: 'Garamond, "Palatino Linotype", "Book Antiqua", serif', label: "Garamond" },
     cjkserif: { stack: '"Songti SC", SimSun, "Noto Serif CJK SC", serif', i18n: "fontCjkSerif", label: "Chinese serif" },
-    cjkround: { stack: '"Yuanti SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif', i18n: "fontCjkRound", label: "Chinese rounded" }
+    cjkround: { stack: '"Yuanti SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif', i18n: "fontCjkRound", label: "Chinese rounded" },
+    // The browser's own generic families, offered (see GENERIC below). Not a
+    // font name: the browser resolves them per line language from its font
+    // settings (Firefox/Zen: font.name.sans-serif.<lang>), so a line tagged
+    // zh-CN gets the Chinese face the reader configured and an English line
+    // the Latin one. The one way to the reader's chosen fonts where the
+    // installed-font list is unavailable (Gecko has no fontSettings.getFontList).
+    "browser-sans": { stack: "sans-serif", label: "Browser sans-serif" },
+    "browser-mono": { stack: "monospace", label: "Browser monospace" }
   };
+  // Offered in every picker, right under "System default".
+  const GENERIC = ["browser-sans", "browser-mono"];
 
   const PREFIX = "f:";
   const isFont = (v) => typeof v === "string" && v.indexOf(PREFIX) === 0 && v.length > PREFIX.length;
@@ -674,7 +684,7 @@
   }
 
   root.YTDS_FONTS = {
-    PROBE, SCRIPT, DEFAULT_ORDER, LEGACY, ALIASES, SAMPLE, probeLang,
+    PROBE, SCRIPT, DEFAULT_ORDER, LEGACY, GENERIC, ALIASES, SAMPLE, probeLang,
     scriptOf, isFont, idOf, valueOf, quote, css, list, defaults, probe, label,
     RULERS: { wide: WIDE, narrow: NARROW },
     IMPORT_PREFIX, IMPORT_MAX, isImport, sniff, familyOf, b64, unb64,
