@@ -140,6 +140,17 @@
       <button type="button" class="obtn primary" id="testBtn" data-i18n="byoTest">保存并测通</button>
       <p class="omsg" id="msg" role="status" aria-live="polite" hidden></p>
 
+      <div class="ofield" id="promptRow">
+        <label for="prompt">翻译 Prompt（所有 LLM 服务商共用）</label>
+        <textarea id="prompt" rows="10" spellcheck="false" autocomplete="off"
+                  placeholder="留空 = 内置 prompt"></textarea>
+        <p class="ohint">
+          只写翻译策略：语域、术语表、哪些词保留英文。{{target_language}} 会替换成译文语言。字幕原文和编号格式由扩展自己加在后面，不要写 {{text}}。
+        </p>
+        <button type="button" class="obtn ghost" id="promptBtn">保存 Prompt 并试译</button>
+        <p class="omsg" id="promptMsg" role="status" aria-live="polite" hidden></p>
+      </div>
+
       <p class="onote" id="optAfterSetup" data-i18n="optAfterSetup">
         配好之后回到扩展弹窗，把「翻译引擎」切到「自带 Key」。
       </p>

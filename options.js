@@ -593,6 +593,7 @@ function renderDetail() {
   $("baseRow").hidden = !p.custom;
   $("baseUrl").value = state.byoBaseUrl || "";
 
+  $("promptRow").hidden = p.kind !== "llm";
   renderSiteRow(p, "byo");
   renderModelField(p);
   paintKeyField(p);
@@ -867,6 +868,61 @@ function withSetup(btn, busyLabel, onError, run, adopt) {
     if (pl.provider.custom) { proceed(); return; }
     done();
     onError("noPerm");
+  }
+}
+
+// ---- custom prompt ---------------------------------------------------------
+// Text in storage.local, hash in storage.sync. Local is written FIRST: the hash
+// is what makes the worker drop its queue and the player re-ask, and by then
+// the text they will read has to be the new one.
+async function promptRev(text) {
+  if (!text) return "";
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function promptProblem(text) {
+  const bad = (text.match(/\{\{[^{}]*\}\}/g) || [])
+    .filter((m) => !/^\{\{\s*target_language\s*\}\}$/.test(m));
+  return bad.length
+    ? "不支持的占位符：" + [...new Set(bad)].join(" ") + "（只有 {{target_language}} 可用）。未保存。"
+    : "";
+}
+
+function showPromptMsg(text, kind) {
+  const el = $("promptMsg");
+  el.textContent = text || "";
+  el.classList.remove("ok", "err", "warn");
+  if (kind) el.classList.add(kind);
+  el.hidden = !text;
+}
+
+async function savePromptAndTry() {
+  const text = $("prompt").value.trim();
+  const problem = promptProblem(text);
+  if (problem) { showPromptMsg(problem, "err"); return; }
+  const btn = $("promptBtn");
+  btn.disabled = true;
+  showPromptMsg("试译中…", null);
+  try {
+    const rev = await promptRev(text);
+    await new Promise((r) => chrome.storage.local.set({ byoPrompt: text }, r));
+    await new Promise((r) => chrome.storage.sync.set({ byoPromptRev: rev }, r));
+    const resp = await sendToBackground({ type: "byoPromptTest", targetLang: state.targetLang });
+    if (resp && resp.ok) {
+      showPromptMsg("已保存，行对齐正常（" + resp.ms + " ms）\n" +
+        resp.source.map((s, i) => s + "\n  → " + resp.values[i]).join("\n"), "ok");
+    } else if (resp && resp.code === "badShape") {
+      showPromptMsg("已保存，但模型没有按行号返回：播放时会退化成整句显示。" +
+        "检查 prompt 里有没有和逐行输出冲突的要求。", "warn");
+    } else {
+      showPromptMsg("已保存，试译失败：" +
+        testErrText(resp && resp.code, P.get(state.byoProvider)) +
+        ((resp && resp.detail) ? "\n" + resp.detail : ""), "err");
+    }
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -2917,7 +2973,7 @@ function initReadaloud() {
       // origin may be unrequestable by design (a tunnel domain the manifest
       // cannot name); refusal there downgrades to "let CORS decide", exactly
       // as the translation pane's custom flow does.
-      const askOrigins = customBase ? [customBase.origin + "/*"] : [p.origin + "/*"];
+      const askOrigins = [P.patternFor(customBase ? customBase.origin : p.origin)];
       chrome.permissions.request({ origins: askOrigins }, (granted) => {
         if ((chrome.runtime.lastError || !granted) && !p.custom) { done(); showTtsMsg(errText("noPerm"), "err"); return; }
         const writeUrl = customBase
@@ -3371,6 +3427,11 @@ function wire() {
     chrome.storage.sync.set({ byoBaseUrl: state.byoBaseUrl });
     const p = current();
     if (p && p.custom) paintNeedBanner(p, !!storedKeys[p.id]);
+  });
+
+  $("promptBtn").addEventListener("click", savePromptAndTry);
+  chrome.storage.local.get({ byoPrompt: "" }, (got) => {
+    $("prompt").value = (got && got.byoPrompt) || "";
   });
 
   $("showKey").addEventListener("change", (e) => {

@@ -88,6 +88,7 @@
     byoProvider: "",             // providers.js id
     byoModel: "",                // empty = the provider's default model
     byoBaseUrl: "",              // custom provider only (https, validated)
+    byoPromptRev: "",            // hash of the custom prompt (text: storage.local)
     updateNotes: true,           // used by background.js only; listed so the
                                  // popup.js DEFAULTS contract stays in sync
     order: "orig-top",           // which line on top: "orig-top" | "trans-top"
@@ -435,7 +436,8 @@
   // The BYO keys belong here too: a different provider/model/endpoint is a
   // different translator, so cached lines from the previous one must go.
   const RECUE_KEYS = new Set([
-    "engine", "backend", "targetLang", "byoProvider", "byoModel", "byoBaseUrl"
+    "engine", "backend", "targetLang", "byoProvider", "byoModel", "byoBaseUrl",
+    "byoPromptRev"
   ]);
 
   // Held so teardown can take it back. An orphaned script kept answering

@@ -307,12 +307,19 @@
   // Ask for the host actually about to be used, not both of a provider's two.
   // Chrome's prompt names the domain, and naming one the reader has not chosen
   // is asking for access to somewhere we will never go.
+  // Origin -> host-permission pattern. The port is dropped: Gecko rejects a
+  // match pattern that carries one ("not declared in the manifest"), and both
+  // engines read a pattern without a port as every port on that host.
+  function patternFor(origin) {
+    return String(origin).replace(/:\d+$/, "") + "/*";
+  }
+
   function originsFor(provider, customOrigin, siteHost) {
     if (!provider) return [];
-    if (provider.custom) return customOrigin ? [customOrigin + "/*"] : [];
+    if (provider.custom) return customOrigin ? [patternFor(customOrigin)] : [];
     const site = siteFor(provider, siteHost);
-    if (site) return [site.origin + "/*"];
-    return [provider.origin + "/*"].concat((provider.altOrigins || []).map((o) => o + "/*"));
+    if (site) return [patternFor(site.origin)];
+    return [provider.origin].concat(provider.altOrigins || []).map(patternFor);
   }
 
   // https only — with one carved-out exception — no credentials in the URL,
@@ -1096,6 +1103,7 @@
     get,
     allOrigins,
     originsFor,
+    patternFor,
     siteFor,
     parseCustomBase,
     endpointFor,

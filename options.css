@@ -542,6 +542,16 @@ input[type="text"]:hover, input[type="url"]:hover,
 input[type="password"]:hover, select:hover { border-color: var(--line-hi); }
 input[type="text"]:focus, input[type="url"]:focus,
 input[type="password"]:focus, select:focus { border-color: var(--accent); }
+#prompt {
+  width: 100%; padding: 9px 11px; resize: vertical;
+  font: 12.5px/1.55 ui-monospace, Consolas, monospace;
+  background: var(--surface-2); color: var(--txt);
+  border: 1px solid var(--line); border-radius: 8px;
+}
+#prompt:hover { border-color: var(--line-hi); }
+#prompt:focus { border-color: var(--accent); }
+#promptBtn { align-self: flex-start; }
+#promptMsg { white-space: pre-wrap; }
 input::placeholder { color: #8c9095; }   /* token-table grey, 5.0:1 on surface-2 (spec §2) */
 input[hidden] { display: none; }
 

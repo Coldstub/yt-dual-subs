@@ -15,7 +15,12 @@
 // ahead of prefetch. No internal retries for transport errors: a failed request
 // is simply re-issued by content.js when its cue is next active.
 
-importScripts("providers.js", "languages.js", "fonts.js");
+// Chromium: service worker, pulls its dependencies in itself. Gecko (Firefox /
+// Zen): an event page, where the manifest's background.scripts already loaded
+// them in order and importScripts does not exist.
+if (typeof importScripts === "function") {
+  importScripts("providers.js", "languages.js", "fonts.js");
+}
 const PROVIDERS = self.YTDS_PROVIDERS;
 const LANGS = self.YTDS_LANGS;
 
@@ -39,6 +44,10 @@ const cfg = {
   byoProvider: "",       // providers.js id
   byoModel: "",
   byoBaseUrl: "",        // custom provider only
+  // Hash of the custom prompt. The text itself is in storage.local (sync caps an
+  // item at 8 KB) and is read per request like the key; this only says WHICH
+  // prompt, so the cache and the queue can tell two of them apart.
+  byoPromptRev: "",
   // Read-aloud starts on the browser's own voices: they need no key, so the
   // feature can be tried by pressing one switch instead of opening an account
   // somewhere first. A stored choice always wins over this.
@@ -62,6 +71,7 @@ const cfg = {
 const cfgReady = new Promise((resolve) => {
   chrome.storage.sync.get(
     { engine: "auto", backend: "tlang", byoProvider: "", byoModel: "", byoBaseUrl: "",
+      byoPromptRev: "",
       ttsProvider: "local-speech", ttsVoice: "", ttsRegion: "", ttsBaseUrl: "",
       ttsModelBy: {}, byoSiteBy: {} },
     (got) => {
@@ -76,6 +86,7 @@ const cfgReady = new Promise((resolve) => {
       cfg.byoProvider = String(got.byoProvider || "");
       cfg.byoModel = String(got.byoModel || "");
       cfg.byoBaseUrl = String(got.byoBaseUrl || "");
+      cfg.byoPromptRev = String(got.byoPromptRev || "");
       cfg.ttsProvider = String(got.ttsProvider || "");
       cfg.ttsVoice = String(got.ttsVoice || "");
       cfg.ttsRegion = String(got.ttsRegion || "");
@@ -134,10 +145,10 @@ function cfgRefresh() {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "sync") return;
   let byoChanged = false;
-  for (const k of ["engine", "byoProvider", "byoModel", "byoBaseUrl"]) {
+  for (const k of ["engine", "byoProvider", "byoModel", "byoBaseUrl", "byoPromptRev"]) {
     if (!(k in changes)) continue;
     const v = changes[k].newValue;
-    cfg[k] = typeof v === "string" ? v : cfg[k];
+    cfg[k] = typeof v === "string" ? v : (k === "byoPromptRev" ? "" : cfg[k]);
     if (k !== "engine") byoChanged = true;
   }
   // Read-aloud settings ride the same listener but must NOT flush the
@@ -174,6 +185,14 @@ function keyFor(providerId) {
     chrome.storage.local.get({ byoKeys: {} }, (got) => {
       const keys = (got && got.byoKeys) || {};
       resolve(String(keys[providerId] || ""));
+    });
+  });
+}
+
+function customPrompt() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get({ byoPrompt: "" }, (got) => {
+      resolve(String((got && got.byoPrompt) || "").trim());
     });
   });
 }
@@ -253,7 +272,8 @@ async function resolveByo(opts) {
   if ((!opts || opts.needModel !== false) && p.kind === "llm" && !model) {
     throw tag(new Error("no model"), { noKey: true, code: "noModel" });
   }
-  return { provider: p, endpoint, origin, model, key };
+  const prompt = p.kind === "llm" ? await customPrompt() : "";
+  return { provider: p, endpoint, origin, model, key, prompt };
 }
 
 // Host permission is granted from the popup (a user gesture is required, which
@@ -264,7 +284,7 @@ async function ensureHostPermission(origin, opts) {
   if (!chrome.permissions || !origin) return;
   let has = false;
   try {
-    has = await chrome.permissions.contains({ origins: [origin + "/*"] });
+    has = await chrome.permissions.contains({ origins: [PROVIDERS.patternFor(origin)] });
   } catch (_e) {
     return;                       // cannot tell: let the request itself decide
   }
@@ -295,7 +315,8 @@ function cacheNs() {
   // the other one had said.
   return "byo:" + (cfg.byoProvider || "-") + ":" + (cfg.byoModel || "-") +
     ":" + (cfg.byoBaseUrl || "-") +
-    ":" + (((cfg.byoSiteBy || {})[cfg.byoProvider]) || "-");
+    ":" + (((cfg.byoSiteBy || {})[cfg.byoProvider]) || "-") +
+    ":" + (cfg.byoPromptRev || "-");
 }
 
 function cacheGet(key) {
@@ -852,7 +873,20 @@ async function byoSend(texts, targetLang) {
 // it — an LLM because we write the prompt, DeepL because its API takes a
 // `context` string. The key-free gtx endpoint has neither and keeps the group
 // behaviour.
-function alignedMessages(texts, targetLang) {
+// Policy / contract split. The reader's prompt replaces only the STYLE half
+// (register, terminology, what stays in English). The CONTRACT half (line
+// numbering, line count) is what unpackNumbered/unpackGrouped parse, so it is
+// always ours, and always last: a prompt able to overwrite it would turn every
+// reply into a parse failure. Without a custom prompt the result is the stock
+// prompt, unchanged.
+function systemPrompt(contract, style, lang, prompt) {
+  if (!prompt) return contract + style;
+  return prompt.replace(/\{\{\s*target_language\s*\}\}/g, () => lang) +
+    "\n\n# Output format (mandatory; overrides anything above that conflicts)\n" +
+    contract.trimEnd();
+}
+
+function alignedMessages(texts, targetLang, prompt) {
   const lang = LANG_NAMES[targetLang] || targetLang;
   const n = texts.length;
   const system =
@@ -864,9 +898,10 @@ function alignedMessages(texts, targetLang) {
     "Rules:\n" +
     "- Output exactly " + n + " line(s), nothing else, each as N|translation\n" +
     "- Every line must be non-empty. Never merge, split, reorder or drop lines.\n" +
-    "- No notes, no markdown. Keep names and numbers as-is. Spoken register.";
+    "- No notes, no markdown.";
+  const style = " Keep names and numbers as-is. Spoken register.";
   return [
-    { role: "system", content: system },
+    { role: "system", content: systemPrompt(system, style, lang, prompt) },
     { role: "user", content: packNumbered(texts) }
   ];
 }
@@ -994,17 +1029,18 @@ function unpackGrouped(raw, groups) {
   return out;
 }
 
-function llmMessages(texts, targetLang) {
+function llmMessages(texts, targetLang, prompt) {
   const lang = LANG_NAMES[targetLang] || targetLang;
   const system =
     "You translate video subtitles. Translate each numbered input line into " + lang + ".\n" +
     "Rules:\n" +
     "- Output exactly " + texts.length + " line(s), one per input line, nothing else.\n" +
     '- Keep the numbering and the "|" separator: N|translation\n' +
-    "- Never merge, split, reorder or drop lines. Never add notes or markdown.\n" +
+    "- Never merge, split, reorder or drop lines. Never add notes or markdown.\n";
+  const style =
     "- Keep names, numbers and code as-is. Natural spoken register, no honorific padding.";
   return [
-    { role: "system", content: system },
+    { role: "system", content: systemPrompt(system, style, lang, prompt) },
     { role: "user", content: packNumbered(texts) }
   ];
 }
@@ -1020,8 +1056,8 @@ async function llmOnce(texts, targetLang, target, opts) {
   const body = Object.assign({
     model: target.model,
     messages: (opts && opts.messages) ? opts.messages
-      : (opts && opts.aligned) ? alignedMessages(texts, targetLang)
-      : llmMessages(texts, targetLang),
+      : (opts && opts.aligned) ? alignedMessages(texts, targetLang, target.prompt)
+      : llmMessages(texts, targetLang, target.prompt),
     temperature: 0.2,
     stream: false
   }, target.provider.extraBody || {});
@@ -1114,7 +1150,7 @@ async function llmTranslate(texts, targetLang, target) {
 // track in a single call: output caps (4k–8k tokens on most services) and the
 // line-count discipline both break down long before that, and one dropped line
 // invalidates the entire file.
-function exportMessages(groups, targetLang) {
+function exportMessages(groups, targetLang, prompt) {
   const lang = LANG_NAMES[targetLang] || targetLang;
   const n = groups.reduce((sum, g) => sum + g.length, 0);
   const system =
@@ -1127,10 +1163,10 @@ function exportMessages(groups, targetLang) {
     "Rules:\n" +
     "- Output exactly " + n + " line(s), one per input line, same order, each as G.K|translation\n" +
     "- Repeat every G.K label exactly. Never merge, split, reorder or drop lines.\n" +
-    "- Every line must be non-empty. No notes, no markdown.\n" +
-    "- Keep names, numbers and code as-is. Natural spoken register.";
+    "- Every line must be non-empty. No notes, no markdown.\n";
+  const style = "- Keep names, numbers and code as-is. Natural spoken register.";
   return [
-    { role: "system", content: system },
+    { role: "system", content: systemPrompt(system, style, lang, prompt) },
     { role: "user", content: packGrouped(groups) }
   ];
 }
@@ -1139,7 +1175,7 @@ async function llmOnceGrouped(groups, targetLang, target) {
   const flat = [];
   for (const g of groups) for (const s of g) flat.push(s);
   return llmOnce(flat, targetLang, target, {
-    messages: exportMessages(groups, targetLang),
+    messages: exportMessages(groups, targetLang, target.prompt),
     unpack: (content) => unpackGrouped(content, groups)
   });
 }
@@ -2241,6 +2277,25 @@ async function byoTest(targetLang) {
   return { sample: out[0] };
 }
 
+// Does the saved prompt survive the line contract? Asks for the hard shape (one
+// sentence over three cues, the one playback uses) and does NOT fall back, so a
+// prompt that breaks alignment says so here instead of degrading mid-video.
+const PROMPT_PROBE = [
+  "so what the allocator actually does is",
+  "it keeps a free list per size class and only",
+  "falls back to mmap when that list is empty"
+];
+async function byoPromptTest(targetLang) {
+  const t = await resolveByo();
+  if (t.provider.kind !== "llm") {
+    throw tag(new Error("prompt needs a chat model"), { needLlm: true, code: "needLlm" });
+  }
+  const t0 = Date.now();
+  const values = await llmAligned(PROMPT_PROBE, targetLang, t);
+  if (!values) throw tag(new Error("prompt broke the line shape"), { badShape: true, code: "badShape" });
+  return { source: PROMPT_PROBE, values, ms: Date.now() - t0 };
+}
+
 // Model list from the user's own key, for the options page dropdown. Asking the
 // endpoint beats shipping a curated list that quietly rots (gemini-2.0-flash was
 // already out of quota on free keys before we ever tested it).
@@ -2915,6 +2970,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // A provider with no key yet has no catalogue either; that is not an
       // error worth a message, it just means nothing will be restored.
       .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (msg && msg.type === "byoPromptTest") {
+    cfgReady
+      .then(cfgRefresh)
+      .then(() => byoPromptTest(msg.targetLang || "zh-CN"))
+      .then((r) => sendResponse(Object.assign({ ok: true }, r)))
+      .catch((err) => sendResponse({
+        ok: false, code: (err && err.code) || "failed", error: String(err),
+        detail: (err && err.detail) || ""
+      }));
     return true;
   }
   if (msg && msg.type === "byoTest") {
