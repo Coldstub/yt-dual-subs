@@ -88,6 +88,9 @@ html.ytds-active .caption-window {
 
 .ytds-line:empty { display: none; }
 
+/* Route-by-source with two targets: one translation per line ("en\nzh"). */
+.ytds-line.ytds-stack { white-space: pre-line; }
+
 /* ---- draggable handle -------------------------------------------------- */
 /* The overlay itself stays pointer-events:none so the player keeps receiving
    clicks; only this small grip is interactive. It sits at the overlay's

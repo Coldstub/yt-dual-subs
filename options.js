@@ -3433,6 +3433,13 @@ function wire() {
   chrome.storage.local.get({ byoPrompt: "" }, (got) => {
     $("prompt").value = (got && got.byoPrompt) || "";
   });
+  const route = $("routeBySource");
+  chrome.storage.sync.get({ routeBySource: false }, (got) => {
+    route.checked = !!(got && got.routeBySource);
+  });
+  route.addEventListener("change", () => {
+    chrome.storage.sync.set({ routeBySource: route.checked });
+  });
 
   $("showKey").addEventListener("change", (e) => {
     $("key").type = e.target.checked ? "text" : "password";

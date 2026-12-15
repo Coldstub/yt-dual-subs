@@ -764,7 +764,22 @@ async function pump(lane, only) {
 // behaviour the shedding exists to prevent. A worker is killed after thirty
 // seconds idle and a deep backoff outlasts that, so this is the ordinary case
 // rather than a corner of one.
+// Route-by-source (content.js) can ask for TWO targets at once, "en+zh-CN".
+// Each part is an ordinary request of its own (own cache entry, own queue
+// slot, own prompt and line contract), and the answers are stacked one per
+// line, in the order named. Two requests instead of one cleverer prompt: the
+// numbered-line contract stays exactly what the parsers already trust.
+function splitTargets(targetLang) {
+  const parts = String(targetLang || "").split("+").filter(Boolean);
+  return parts.length > 1 ? parts : null;
+}
+
 async function translate(text, targetLang, urgent) {
+  const parts = splitTargets(targetLang);
+  if (parts) {
+    const outs = await Promise.all(parts.map((p) => translate(text, p, urgent)));
+    return outs.filter(Boolean).join("\n");
+  }
   await cfgReady;
   await hydrated;
   const lane = laneFor();
@@ -881,8 +896,12 @@ async function byoSend(texts, targetLang) {
 // prompt, unchanged.
 function systemPrompt(contract, style, lang, prompt) {
   if (!prompt) return contract + style;
+  // The language line is ours too: a prompt written for one target ("into
+  // natural Simplified Chinese") must not drag a route-by-source request for
+  // English back into Chinese.
   return prompt.replace(/\{\{\s*target_language\s*\}\}/g, () => lang) +
-    "\n\n# Output format (mandatory; overrides anything above that conflicts)\n" +
+    "\n\n# Output language and format (mandatory; overrides anything above that conflicts)\n" +
+    "Write every translated line in " + lang + ", whatever language the instructions above name.\n" +
     contract.trimEnd();
 }
 
@@ -933,6 +952,11 @@ async function byoAlignedSend(texts, targetLang) {
 // Not cached here: the caller owns per-cue caching (the same fragment can mean
 // different things in a different sentence).
 function translateAligned(texts, targetLang, urgent) {
+  const parts = splitTargets(targetLang);
+  if (parts) {
+    return Promise.all(parts.map((p) => translateAligned(texts, p, urgent)))
+      .then((rs) => stackAligned(rs, parts, texts.length));
+  }
   return cfgReady.then(() => {
     if (cfg.engine !== "byo") return { aligned: false, translated: "" };
     return new Promise((resolve, reject) => enqueue(byoLane, {
@@ -946,6 +970,24 @@ function translateAligned(texts, targetLang, urgent) {
       reject
     }));
   });
+}
+
+// Several targets' aligned answers -> one. Per cue when every part kept the
+// line shape; otherwise each part is flattened to its whole sentence and the
+// group shows the stacked sentences (the same degrade a single target takes).
+function stackAligned(rs, parts, n) {
+  const shaped = (r) => r && r.aligned && Array.isArray(r.values) && r.values.length === n;
+  if (rs.every(shaped)) {
+    const values = [];
+    for (let k = 0; k < n; k++) values.push(rs.map((r) => r.values[k]).join("\n"));
+    return { aligned: true, values };
+  }
+  const whole = rs.map((r, i) => {
+    if (!r) return "";
+    if (shaped(r)) return r.values.join(/^(zh|ja|ko|th)/i.test(parts[i]) ? "" : " ");
+    return r.translated || "";
+  });
+  return { aligned: false, translated: whole.filter(Boolean).join("\n") };
 }
 
 // One list, in languages.js, so adding a language cannot leave the prompt

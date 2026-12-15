@@ -89,6 +89,8 @@
     byoModel: "",                // empty = the provider's default model
     byoBaseUrl: "",              // custom provider only (https, validated)
     byoPromptRev: "",            // hash of the custom prompt (text: storage.local)
+    routeBySource: false,        // own-key engine: pick the target per video from
+                                 // the source track's language (see transTarget)
     updateNotes: true,           // used by background.js only; listed so the
                                  // popup.js DEFAULTS contract stays in sync
     order: "orig-top",           // which line on top: "orig-top" | "trans-top"
@@ -437,7 +439,7 @@
   // different translator, so cached lines from the previous one must go.
   const RECUE_KEYS = new Set([
     "engine", "backend", "targetLang", "byoProvider", "byoModel", "byoBaseUrl",
-    "byoPromptRev"
+    "byoPromptRev", "routeBySource"
   ]);
 
   // Held so teardown can take it back. An orphaned script kept answering
@@ -1104,6 +1106,26 @@
     } catch (_e) { return ""; }
   }
 
+  // Route by source language (own-key engine only). The chosen target stays
+  // the "home" language; the source track decides what each video gets:
+  //   English source        -> home             (en -> zh-CN)
+  //   home-language source  -> English          (zh -> en)
+  //   anything else         -> English + home   (ja -> "en+zh-CN", two lines)
+  // Only for "byo": there inject.js fetches no YouTube translation, so every
+  // line comes from the worker and the per-video target is ours to choose.
+  // An unknown source language (scrape fallback) keeps the home target.
+  function transTarget() {
+    const home = settings.targetLang;
+    if (!settings.routeBySource || settings.engine !== "byo") return home;
+    const src = cueTrackId ? trackLang() : "";
+    if (!src) return home;
+    const base = (c) => String(c || "").toLowerCase().split("-")[0];
+    const s = base(src), h = base(home);
+    if (h === "en" || s === "en") return home;
+    if (s === h) return "en";
+    return "en+" + home;
+  }
+
   // The settings pane's font list asks "can this font draw the language of
   // the videos you watch?" — so the original languages of recent videos are
   // remembered, on this machine only, newest first, five at most. One write
@@ -1139,10 +1161,15 @@
     // is already in that language the overlay shows one line carrying the
     // original text — and that line is still in the target language, which is
     // what makes it the same-language case, so there is nothing special here.
-    const t = langTag(settings.targetLang);
+    // Route-by-source: the line is in the ROUTED language (English for a
+    // home-language video); two stacked targets keep their line breaks and
+    // take the last one's tag, the one that needs the CJK glyph choice.
+    const routed = transTarget();
+    const t = langTag(routed.split("+").pop());
     if (transEl.getAttribute("lang") !== t) {
       if (t) transEl.setAttribute("lang", t); else transEl.removeAttribute("lang");
     }
+    transEl.classList.toggle("ytds-stack", routed.includes("+"));
   }
 
   function styleOverlay() {
@@ -4123,7 +4150,7 @@
     const reqVid = cueVideoId;
     const reqEpoch = cueEpoch;
     const sent = extCall(() => chrome.runtime.sendMessage(
-      { type: "translate", text: cue.text, targetLang: settings.targetLang },
+      { type: "translate", text: cue.text, targetLang: transTarget() },
       (resp) => {
         transInflight.delete(idx);
         if (chrome.runtime.lastError) return;       // worker asleep; retried on demand
@@ -4336,10 +4363,10 @@
       ? {
           type: "translateAligned",
           texts: cueList.slice(g.startIdx, g.endIdx + 1).map((c) => c.text),
-          targetLang: settings.targetLang,
+          targetLang: transTarget(),
           urgent: !!urgent
         }
-      : { type: "translate", text: g.text, targetLang: settings.targetLang, urgent: !!urgent };
+      : { type: "translate", text: g.text, targetLang: transTarget(), urgent: !!urgent };
     const sent = extCall(() => chrome.runtime.sendMessage(
       request,
       (resp) => {
@@ -4490,6 +4517,10 @@
       cueTrackId = data.trackId;
       paintLineLangs();          // a new track can be a new language
     }
+    // inject.js judged sameLang against the HOME target. Routed elsewhere (a
+    // Chinese video going to English) the track is not in the language its
+    // lines are asked for, so it does need translating.
+    if (cueSameLang && transTarget() !== settings.targetLang) cueSameLang = false;
     // Track-level echo detection: an aligned "translation" that repeats the
     // original on every cue means the track already speaks the target language
     // in a way the URL lang check could not prove (e.g. a bare "zh" track whose
