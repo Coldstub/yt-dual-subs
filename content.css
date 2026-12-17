@@ -24,7 +24,8 @@ html.ytds-active .caption-window {
      the drag grip (anchored to the box corner) half a player-width away from
      the subtitle it belongs to. The cap keeps the old wrapping measure. */
   width: max-content;
-  max-width: min(92%, 1100px);
+  /* --ytds-k: player scale from content.js; the cap grows with the text */
+  max-width: min(92%, calc(1100px * var(--ytds-k, 1)));
 }
 
 /* preset anchors (used when posMode === "preset") */

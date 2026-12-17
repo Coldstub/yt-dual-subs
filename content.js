@@ -686,6 +686,7 @@
     overlay.classList.toggle("ytds-shorts", isShorts());
     player.appendChild(overlay);
     observePlayerControls(player);  // lift the overlay off the control bar
+    observeScale(player);           // text grows with the player (full screen)
     styleOverlay();
     return overlay;
   }
@@ -1172,12 +1173,35 @@
     transEl.classList.toggle("ytds-stack", routed.includes("+"));
   }
 
+  // Sizes are CSS px, so a line kept its absolute size while the picture grew
+  // and looked SMALLER in full screen. Above a player this tall the text grows
+  // with it; at or below it the configured px are used as they are. Measured as
+  // a 16:9 box, so letterboxing and the portrait Shorts player do not count.
+  const SCALE_REF_H = 780;
+  let playerScale = 1;
+  let scaleObserver = null;
+  function measureScale() {
+    const p = getPlayer();
+    if (!p || !p.clientHeight) return playerScale;
+    const h = Math.min(p.clientHeight, p.clientWidth * 9 / 16);
+    return Math.max(1, Math.round((h / SCALE_REF_H) * 100) / 100);
+  }
+  function observeScale(player) {
+    if (scaleObserver) scaleObserver.disconnect();
+    scaleObserver = new ResizeObserver(() => {
+      if (overlay && measureScale() !== playerScale) { styleOverlay(); scheduleLift(); }
+    });
+    scaleObserver.observe(player);
+  }
+
   function styleOverlay() {
     if (!overlay) return;
     applySelectText();
+    playerScale = measureScale();
+    overlay.style.setProperty("--ytds-k", playerScale);
 
     // spacing + order
-    overlay.style.gap = (Number(settings.rowGap) || 0) + "px";
+    overlay.style.gap = (Number(settings.rowGap) || 0) * playerScale + "px";
     if (settings.order === "trans-top") {
       overlay.style.flexDirection = "column";         // trans first (on top)
     } else {
@@ -1188,14 +1212,14 @@
     ensureImportFont(settings.origFont);
     ensureImportFont(settings.transFont);
     origEl.style.fontFamily = fontStack(settings.origFont);
-    origEl.style.fontSize = settings.origSize + "px";
+    origEl.style.fontSize = settings.origSize * playerScale + "px";
     origEl.style.color = settings.origColor;
     origEl.style.background = rgba(settings.origBg, settings.origBgOpacity);
     origEl.style.textShadow = outlineShadow(settings.origStroke, settings.origStrokeOpacity);
 
     // translation line
     transEl.style.fontFamily = fontStack(settings.transFont);
-    transEl.style.fontSize = settings.transSize + "px";
+    transEl.style.fontSize = settings.transSize * playerScale + "px";
     transEl.style.color = settings.transColor;
     transEl.style.background = rgba(settings.transBg, settings.transBgOpacity);
     transEl.style.textShadow = outlineShadow(settings.transStroke, settings.transStrokeOpacity);
@@ -1214,6 +1238,7 @@
     if (dragSaveTimer) { clearTimeout(dragSaveTimer); dragSaveTimer = null; }
     dragging = false;
     if (liftObserver) { liftObserver.disconnect(); liftObserver = null; }
+    if (scaleObserver) { scaleObserver.disconnect(); scaleObserver = null; }
     if (liftRaf) { cancelAnimationFrame(liftRaf); liftRaf = 0; }
     controlsLift = 0;
     if (overlay) { overlay.remove(); overlay = null; } // removes handle + its listeners
