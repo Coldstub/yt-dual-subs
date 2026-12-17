@@ -363,6 +363,9 @@ function makeLane(opts) {
     // late. Read-aloud only: on the translate lanes several visible cues are
     // legitimately urgent at once and batching is the point.
     urgentSlot: !!opts.urgentSlot,
+    // () -> how many pumps may run at once. Read per call: it follows the
+    // provider in force. They share the gate and the backoff (see era).
+    parallel: opts.parallel || null,
     persistKey: opts.persistKey || "",
     gateUntil: 0,
     backoffMs: 0,
@@ -380,7 +383,8 @@ function makeLane(opts) {
     // One flag per pump. A lane with urgentSlot runs two: they share the rate
     // gate and the backoff, so the pair is still limited to the lane's pace —
     // what they do not share is the wait for each other's request.
-    pumping: false,
+    // pumping is a count, because of `parallel`; the other two stay 0 or 1.
+    pumping: 0,
     pumpingUrgent: false,
     pumpingNormal: false
   };
@@ -413,6 +417,7 @@ const byoLane = makeLane({
   maxBatch: 8,
   maxBatchChars: 1800,
   persistKey: "ytdsByoGate",
+  parallel: () => (PROVIDERS.get(cfg.byoProvider) || {}).parallel || 1,
   send: byoSend
 });
 
@@ -654,8 +659,9 @@ function takeBatch(lane, only) {
 async function pump(lane, only) {
   const flag = only === "urgent" ? "pumpingUrgent"
     : only === "normal" ? "pumpingNormal" : "pumping";
-  if (lane[flag]) return;
-  lane[flag] = true;
+  const slots = (!only && lane.parallel) ? lane.parallel() : 1;
+  if (Number(lane[flag]) >= slots) return;
+  lane[flag] = Number(lane[flag]) + 1;
   const pending = () => (only === "urgent" ? lane.qUrgent.length
     : only === "normal" ? lane.qNormal.length
     : lane.qUrgent.length + lane.qNormal.length);
@@ -746,7 +752,7 @@ async function pump(lane, only) {
     // only outcome that is better than silence.
     flushLane(lane, "pump failed: " + ((err && err.message) || err), only);
   } finally {
-    lane[flag] = false;
+    lane[flag] = Number(lane[flag]) - 1;
   }
 }
 
@@ -1087,6 +1093,25 @@ function llmMessages(texts, targetLang, prompt) {
   ];
 }
 
+// Per-provider headers, including the two a gateway may ask for: who is calling
+// (a real client name, not the browser's) and one id per browser session.
+async function providerHeaders(p) {
+  const h = Object.assign({}, p.extraHeaders || {});
+  if (p.userAgent) h["User-Agent"] = "yt-dual-subs/" + chrome.runtime.getManifest().version;
+  if (p.sessionHeader) h[p.sessionHeader] = await clientSession();
+  return h;
+}
+let clientSessionId = "";
+async function clientSession() {
+  if (clientSessionId) return clientSessionId;
+  // The worker is torn down when idle, so the id lives in storage.session.
+  const got = sessionStore
+    ? await new Promise((r) => sessionStore.get({ byoSession: "" }, r)) : null;
+  clientSessionId = clientSessionId || (got && got.byoSession) || crypto.randomUUID();
+  if (sessionStore) sessionStore.set({ byoSession: clientSessionId });
+  return clientSessionId;
+}
+
 // opts.bareOk   accept a single unnumbered line (single-text calls only)
 // opts.aligned  use the fragment-splitting prompt instead of the plain one
 // opts.messages override the prompt entirely (export's grouped protocol)
@@ -1102,13 +1127,14 @@ async function llmOnce(texts, targetLang, target, opts) {
       : llmMessages(texts, targetLang, target.prompt),
     temperature: 0.2,
     stream: false
-  }, target.provider.extraBody || {});
+  }, target.provider.extraBody || {},
+    (target.provider.extraBodyFor && target.provider.extraBodyFor(target.model)) || {});
   const headers = Object.assign(
     { "Content-Type": "application/json" },
     // No key (keyless custom endpoint) means no Authorization header at all —
     // "Bearer " with nothing after it is the shape some servers 401 on.
     target.key ? { Authorization: "Bearer " + target.key } : {},
-    target.provider.extraHeaders || {}
+    await providerHeaders(target.provider)
   );
 
   let res;
@@ -1141,6 +1167,18 @@ async function llmOnce(texts, targetLang, target, opts) {
         { badShape: true, code: "notApi" });
     }
     throw tag(new Error("llm bad json"), { badShape: true, code: "badShape" });
+  }
+  // MiniMax carries its own status inside the body. Should a refusal ever
+  // arrive on a 200, it is a refusal, not a model with bad formatting.
+  const br = data && data.base_resp;
+  if (br && br.status_code && !(data.choices && data.choices.length)) {
+    const s = br.status_code;
+    const detail = s + " " + String(br.status_msg || "").slice(0, 200);
+    throw tag(new Error("llm base_resp " + detail),
+      s === 1004 ? { authFailed: true, code: "auth", detail }
+      : s === 1008 ? { authFailed: true, code: "quota", detail }
+      : s === 1002 ? { rateLimited: true, code: "limited", detail }
+      : { badRequest: true, code: "badRequest", detail });
   }
   const choice = data && data.choices && data.choices[0];
   const msg = (choice && choice.message) || null;
@@ -2346,11 +2384,11 @@ async function byoModels(providerId) {
   if (t.provider.kind === "deepl") return { models: [] };
   const headers = Object.assign(
     t.key ? { Authorization: "Bearer " + t.key } : {},   // keyless custom: no header
-    t.provider.extraHeaders || {}
+    await providerHeaders(t.provider)
   );
   let res;
   try {
-    res = await fetch(t.endpoint + "/models",
+    res = await fetch(t.provider.modelsUrl || t.endpoint + "/models",
       { headers, signal: AbortSignal.timeout(BYO_LIST_TIMEOUT_MS) });
   } catch (_e) {
     throw tag(new Error("models fetch failed"), { netfail: true, code: "netfail" });

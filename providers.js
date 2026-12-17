@@ -18,6 +18,14 @@
 // (R3-S3, 2026-07-25). Never send it to a provider that has not been checked:
 // OpenAI rejects unknown body params outright.
 //
+// extraBodyFor(model) is the same thing where the switch depends on the model:
+// a gateway that fronts many vendors cannot send one body to all of them.
+// modelsUrl overrides baseUrl + "/models" when the list lives elsewhere.
+// parallel: how many translate requests may be in the air at once (default 1).
+// For models that cannot stop thinking: playback sends one sentence per request,
+// so at one at a time a model slower than the speaker never catches up.
+// sessionHeader / userAgent: the gateway asks clients to say who they are.
+//
 // models[] is a SHORT curated list for the dropdown, and only for providers we
 // have actually run. Everything else ships empty on purpose: the options page
 // fills the list from the user's own key via GET /models, which cannot go stale
@@ -144,9 +152,23 @@
           baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
           origin: "https://dashscope-intl.aliyuncs.com",
           keyUrl: "https://modelstudio.console.alibabacloud.com/?tab=model#/api-key",
-          pricingUrl: "https://www.alibabacloud.com/help/en/model-studio/model-pricing" }
+          pricingUrl: "https://www.alibabacloud.com/help/en/model-studio/model-pricing" },
+        // 千问AI平台 / QwenCloud, pay-as-you-go keys (sk-ws-). Token Plan keys
+        // (sk-sp-) are left out on purpose: the plan is limited to coding and
+        // agent tools, and its docs warn of suspension for other callers.
+        { host: "maas.qianwenaiapi.com", nameKey: "byoSiteCn",
+          baseUrl: "https://maas.qianwenaiapi.com/compatible-mode/v1",
+          origin: "https://maas.qianwenaiapi.com",
+          keyUrl: "https://platform.qianwenai.com/",
+          pricingUrl: "https://platform.qianwenai.com/" },
+        { host: "ap-southeast-1.maas.qwencloudapi.com", nameKey: "byoSiteGlobal",
+          baseUrl: "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1",
+          origin: "https://ap-southeast-1.maas.qwencloudapi.com",
+          keyUrl: "https://docs.qwencloud.com/",
+          pricingUrl: "https://docs.qwencloud.com/" }
       ],
-      altOrigins: ["https://dashscope-intl.aliyuncs.com"],
+      altOrigins: ["https://dashscope-intl.aliyuncs.com",
+        "https://maas.qianwenaiapi.com", "https://ap-southeast-1.maas.qwencloudapi.com"],
       short: "百炼", shortKey: "provQwenShort", kind: "llm",
       // The generic host serves workspace-scoped ("sk-ws-…") Bailian keys too,
       // verified R3-S3 — so users never need the custom-endpoint path for it.
@@ -218,6 +240,62 @@
       keyUrl: "https://openrouter.ai/keys",
       pricingUrl: "https://openrouter.ai/pricing",
       tint: "#6467F2", initials: "OR"
+    },
+    {
+      // OpenCode Go (subscription). Chat and the model list sit under different
+      // bases: /inference/go/openai/v1 and /inference/go/v1. The older
+      // /zen/go/v1 that most guides still print is deprecated. Every Go text
+      // model answers on chat/completions, so no second adapter is needed.
+      id: "opencode-go", name: "OpenCode Go", short: "OpenCode Go", kind: "llm",
+      baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      modelsUrl: "https://opencode.ai/inference/go/v1/models",
+      origin: "https://opencode.ai",
+      defaultModel: "deepseek-v4.1-flash",
+      models: ["deepseek-v4.1-flash"],
+      keyUrl: "https://opencode.ai/auth",
+      pricingUrl: "https://opencode.ai/go",
+      sessionHeader: "x-opencode-session",
+      userAgent: true,
+      // DeepSeek thinks by default here; "none" is what turns it off. Only
+      // DeepSeek gets it: other vendors behind Go may refuse the value.
+      extraBodyFor: (model) =>
+        /^deepseek-/.test(model) ? { reasoning_effort: "none" } : null,
+      tint: "#3A3A3A", initials: "OC"
+    },
+    {
+      // Pay-as-you-go keys and M Plan keys (sk-cp-) share these endpoints.
+      id: "minimax", name: "MiniMax", short: "MiniMax", kind: "llm",
+      sites: [
+        { host: "api.minimax.cn", nameKey: "byoSiteCn",
+          baseUrl: "https://api.minimax.cn/v1",
+          origin: "https://api.minimax.cn",
+          keyUrl: "https://platform.minimax.cn/",
+          pricingUrl: "https://platform.minimax.cn/docs/m-plan/intro" },
+        { host: "api.minimax.io", nameKey: "byoSiteGlobal",
+          baseUrl: "https://api.minimax.io/v1",
+          origin: "https://api.minimax.io",
+          keyUrl: "https://platform.minimax.io/",
+          pricingUrl: "https://platform.minimax.io/docs/m-plan/intro" }
+      ],
+      altOrigins: ["https://api.minimax.io"],
+      baseUrl: "https://api.minimax.cn/v1",
+      origin: "https://api.minimax.cn",
+      defaultModel: "MiniMax-M4",
+      models: ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"],
+      keyUrl: "https://platform.minimax.cn/",
+      pricingUrl: "https://platform.minimax.cn/docs/m-plan/intro",
+      parallel: 4,
+      // M4 and M3.1-Flash always think and default to the deepest level; asking
+      // them to stop is a 400, so "low" is the floor. M3 ignores the effort and
+      // is the one that can be switched off. MiniMax fixes temperature at 1, so
+      // ours is withdrawn (undefined never reaches the JSON).
+      extraBodyFor: (model) => {
+        if (/^MiniMax-(M4|M3\.1)/i.test(model)) return { temperature: undefined, reasoning_effort: "low" };
+        if (/^MiniMax-M3$/i.test(model)) return { temperature: undefined, thinking: { type: "disabled" } };
+        if (/^MiniMax-/i.test(model)) return { temperature: undefined };
+        return null;
+      },
+      tint: "#E1483B", initials: "MM"
     },
     {
       id: "deepl", name: "DeepL", short: "DeepL", kind: "deepl",
